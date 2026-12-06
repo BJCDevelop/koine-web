@@ -1,12 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Resend } from "resend";
+import { parseContact, ROLE_LABELS } from "@/lib/contact";
+import { hitRateLimit } from "@/lib/rate-limit";
 
-const roleLabel: Record<string, string> = {
-  directivo: "Directivo/a",
-  docente: "Docente",
-  familia: "Familia",
-  otro: "Otro",
-};
+// Holgado para 5000 caracteres de mensaje (hasta 6 bytes cada uno si van escapados en JSON).
+const MAX_BODY_CHARS = 40_000;
+
+const SEND_ERROR = "No pudimos enviar tu consulta. Intentá de nuevo o escribinos por WhatsApp.";
+
+function fail(error: string, status: number, headers?: HeadersInit) {
+  return NextResponse.json({ error }, { status, headers });
+}
+
+// En Vercel estas cabeceras las escribe la plataforma; el cliente no puede falsificarlas.
+function clientIp(req: NextRequest): string {
+  return (
+    req.headers.get("x-real-ip") ??
+    req.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
+    "desconocida"
+  );
+}
 
 function esc(str: string): string {
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -38,16 +51,42 @@ function messageRow(value: string): string {
 }
 
 export async function POST(req: NextRequest) {
-  const { name, email, phone, role, message } = await req.json();
+  // Exigir JSON obliga al navegador a hacer preflight: otro sitio no puede enviar el formulario.
+  if (!req.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+    return fail("Solicitud inválida.", 415);
+  }
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_CHARS) {
+    return fail("La consulta es demasiado larga.", 413);
+  }
 
-  if (!name || !email || !message) {
-    return NextResponse.json(
-      { error: "Faltan campos requeridos." },
-      { status: 400 }
+  let body: unknown;
+  try {
+    const text = await req.text();
+    if (text.length > MAX_BODY_CHARS) return fail("La consulta es demasiado larga.", 413);
+    body = JSON.parse(text);
+  } catch {
+    return fail("Solicitud inválida.", 400);
+  }
+
+  const parsed = parseContact(body);
+  if (!parsed.ok) return fail(parsed.error, 400);
+  const { name, email, phone, role, message } = parsed.data;
+
+  const retryAfter = hitRateLimit(clientIp(req));
+  if (retryAfter > 0) {
+    return fail(
+      "Recibimos varias consultas seguidas desde tu conexión. Esperá unos minutos o escribinos por WhatsApp.",
+      429,
+      { "Retry-After": String(retryAfter) }
     );
   }
 
-  const resend = new Resend(process.env.RESEND_API_KEY);
+  const apiKey = process.env.RESEND_API_KEY;
+  const to = process.env.CONTACT_EMAIL;
+  if (!apiKey || !to) {
+    console.error("Contacto: falta RESEND_API_KEY o CONTACT_EMAIL.");
+    return fail(SEND_ERROR, 500);
+  }
 
   const html = `<!DOCTYPE html>
 <html lang="es">
@@ -79,7 +118,7 @@ export async function POST(req: NextRequest) {
                 ${dataRow("Nombre", name)}
                 ${dataRow("Email", email, true)}
                 ${phone ? dataRow("Teléfono", phone) : ""}
-                ${dataRow("Soy", roleLabel[role] ?? role ?? "—")}
+                ${dataRow("Soy", role ? ROLE_LABELS[role] : "—")}
                 ${messageRow(message)}
               </table>
             </td>
@@ -99,17 +138,21 @@ export async function POST(req: NextRequest) {
 </body>
 </html>`;
 
-  const { error } = await resend.emails.send({
-    from: "Koiné Web <contacto@koineconsultora.com.ar>",
-    to: process.env.CONTACT_EMAIL!,
-    replyTo: email,
-    subject: `Nueva consulta de ${name}`,
-    html,
-  });
-
-  if (error) {
-    console.error("Resend error:", JSON.stringify(error));
-    return NextResponse.json({ error: "Error al enviar el email.", detail: error }, { status: 500 });
+  try {
+    const { error } = await new Resend(apiKey).emails.send({
+      from: "Koiné Web <contacto@koineconsultora.com.ar>",
+      to,
+      replyTo: email,
+      subject: `Nueva consulta de ${name}`,
+      html,
+    });
+    if (error) {
+      console.error("Contacto: error de Resend:", error.name, error.message);
+      return fail(SEND_ERROR, 502);
+    }
+  } catch (err) {
+    console.error("Contacto: fallo al llamar a Resend:", err instanceof Error ? err.message : "desconocido");
+    return fail(SEND_ERROR, 502);
   }
 
   return NextResponse.json({ ok: true });
