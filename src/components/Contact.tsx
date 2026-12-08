@@ -3,9 +3,12 @@
 import { motion } from "framer-motion";
 import { useInView } from "framer-motion";
 import { useRef, useState } from "react";
+import { LIMITS } from "@/lib/contact";
 
 const WHATSAPP_NUMBER = "5491172393571";
 const WHATSAPP_MSG = encodeURIComponent("¡Hola! Me contacto desde el sitio web de Koiné. Quisiera saber más sobre sus servicios.");
+
+const GENERIC_ERROR = "Hubo un problema al enviar. Por favor intentá de nuevo o escribinos por WhatsApp.";
 
 type Status = "idle" | "loading" | "success" | "error";
 
@@ -19,6 +22,7 @@ export default function Contact() {
   const [role, setRole] = useState("");
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState<Status>("idle");
+  const [errorMsg, setErrorMsg] = useState(GENERIC_ERROR);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -29,10 +33,16 @@ export default function Contact() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email, phone, role, message }),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setErrorMsg(typeof data?.error === "string" ? data.error : GENERIC_ERROR);
+        setStatus("error");
+        return;
+      }
       setStatus("success");
       setName(""); setEmail(""); setPhone(""); setRole(""); setMessage("");
     } catch {
+      setErrorMsg(GENERIC_ERROR);
       setStatus("error");
     }
   }
@@ -115,6 +125,7 @@ export default function Contact() {
                 placeholder="Tu nombre"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                maxLength={LIMITS.name}
                 required
                 className="font-[family-name:var(--font-dm-sans)] w-full border border-koine-dark/20 rounded-xl px-4 py-3 text-sm text-koine-dark bg-white focus:outline-none focus:border-koine-terracota"
               />
@@ -123,6 +134,7 @@ export default function Contact() {
                 placeholder="Tu email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                maxLength={LIMITS.email}
                 required
                 className="font-[family-name:var(--font-dm-sans)] w-full border border-koine-dark/20 rounded-xl px-4 py-3 text-sm text-koine-dark bg-white focus:outline-none focus:border-koine-terracota"
               />
@@ -131,6 +143,7 @@ export default function Contact() {
                 placeholder="Tu teléfono (ej: +54 9 11 1234 5678)"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                maxLength={LIMITS.phone}
                 pattern="^\+[0-9\s\-]{7,20}$"
                 title="Ingresá tu número en formato internacional, empezando con +"
                 className="font-[family-name:var(--font-dm-sans)] w-full border border-koine-dark/20 rounded-xl px-4 py-3 text-sm text-koine-dark bg-white focus:outline-none focus:border-koine-terracota"
@@ -151,14 +164,14 @@ export default function Contact() {
                 placeholder="¿En qué podemos ayudarte?"
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
+                maxLength={LIMITS.message}
                 required
                 className="font-[family-name:var(--font-dm-sans)] w-full border border-koine-dark/20 rounded-xl px-4 py-3 text-sm text-koine-dark bg-white focus:outline-none focus:border-koine-terracota resize-none"
               />
 
               {status === "error" && (
-                <p className="font-[family-name:var(--font-dm-sans)] text-xs text-red-600">
-                  Hubo un problema al enviar. Por favor intentá de nuevo o
-                  escribinos por WhatsApp.
+                <p role="alert" className="font-[family-name:var(--font-dm-sans)] text-xs text-red-600">
+                  {errorMsg}
                 </p>
               )}
 
